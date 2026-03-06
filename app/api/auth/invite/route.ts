@@ -20,6 +20,9 @@ export async function POST(request: Request) {
 
     const body = await request.json().catch(() => ({}));
     const code = sanitizeInviteCode(body.code);
+    const recentUserIds = Array.isArray(body.recent_user_ids)
+      ? body.recent_user_ids.filter((id: unknown) => typeof id === "string" && id.trim())
+      : [];
 
     if (!code) {
       return NextResponse.json(
@@ -45,12 +48,27 @@ export async function POST(request: Request) {
       );
     }
 
-    // IMPORTANT: Don't create a new user if one already exists for this invite code in this browser
-    // Instead, check if there's a user that was created with this invite code
-    // But we can't track this per-browser, so we'll always create a new user
-    // The real fix is: users should use Quick Login if they already registered
-    
-    // Create user minimal profile
+    // If client sent recent user IDs (e.g. from localStorage), check if any of them
+    // already have an account for THIS invite code and have completed onboarding.
+    // If so, log them in instead of creating a new user (avoids duplicate accounts after maintenance).
+    if (recentUserIds.length > 0) {
+      const { data: existingUsers } = await supabase
+        .from("users")
+        .select("id")
+        .eq("invite_code_id", invite.id)
+        .in("id", recentUserIds)
+        .not("anonymous_name", "eq", "")
+        .not("gender", "is", null)
+        .not("whatsapp_number", "is", null)
+        .limit(1);
+      const existing = existingUsers?.[0];
+      if (existing) {
+        await createSession(existing.id, cookieStore);
+        return NextResponse.json({ ok: true, existingUser: true });
+      }
+    }
+
+    // Create user minimal profile (first-time user for this code in this browser)
     const { data: newUser, error: userError } = await supabase
       .from("users")
       .insert({

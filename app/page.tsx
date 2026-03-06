@@ -44,25 +44,41 @@ export default function HomePage() {
 
   useEffect(() => {
     setMounted(true);
-    
-    // Load recent accounts from localStorage
     loadRecentAccounts();
-    
+
     fetch("/api/auth/me")
       .then((res) => {
-        if (res.ok) {
-          return res.json();
-        }
+        if (res.ok) return res.json();
+        return null;
       })
       .then((data) => {
         if (data?.hasCompletedOnboarding) {
-          // User is logged in and has completed onboarding - stay on page or redirect
-          // Don't auto-redirect, let them see the homepage
+          // Logged in and onboarded – stay on homepage (they can browse or use Quick Login)
         } else if (data?.userId) {
-          // User is logged in but hasn't completed onboarding
           router.push("/onboarding");
+          return;
         }
-        // If no data, user is not logged in - show login/register options
+        // No session (e.g. after maintenance) – try auto-login from recent_accounts
+        // so returning users don't have to re-enter the code
+        const stored = localStorage.getItem("recent_accounts");
+        if (!stored) return;
+        const userIds = JSON.parse(stored);
+        if (!Array.isArray(userIds) || userIds.length === 0) return;
+        const mostRecent = userIds[0];
+        fetch(`/api/auth/recent-accounts?user_ids=${mostRecent}`)
+          .then((r) => r.json())
+          .then((d) => {
+            if (!d.accounts?.length) return;
+            return fetch("/api/auth/accounts", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ user_id: d.accounts[0].id })
+            });
+          })
+          .then((loginRes) => {
+            if (loginRes?.ok) router.replace("/dashboard");
+          })
+          .catch(() => {});
       })
       .catch(() => {});
   }, [router]);
@@ -238,13 +254,23 @@ export default function HomePage() {
       }
     }
     
-    // No recent accounts - proceed with new registration (first-time user)
+    // No valid recent accounts - call invite API (server may still recover existing user from recent_user_ids)
     setLoading(true);
     try {
+      const recentIds = (() => {
+        try {
+          const stored = localStorage.getItem("recent_accounts");
+          if (!stored) return [];
+          const arr = JSON.parse(stored);
+          return Array.isArray(arr) ? arr.slice(0, 10) : [];
+        } catch {
+          return [];
+        }
+      })();
       const res = await fetch("/api/auth/invite", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code })
+        body: JSON.stringify({ code, recent_user_ids: recentIds })
       });
       const data = await res.json();
       if (!res.ok) {
@@ -253,10 +279,9 @@ export default function HomePage() {
       }
       setSuccess(true);
       setTimeout(() => {
-        if (data.alreadyLoggedIn) {
+        if (data.alreadyLoggedIn || data.existingUser) {
           router.push("/dashboard");
         } else {
-          // Go directly to onboarding (language already selected on homepage)
           router.push("/onboarding");
         }
       }, 800);
